@@ -1,0 +1,640 @@
+{
+“name”: “MAGICEDITOR - Telegram + Submagic”,
+“nodes”: [
+{
+“id”: “node1”,
+“name”: “Telegram Trigger”,
+“type”: “n8n-nodes-base.telegramTrigger”,
+“typeVersion”: 1.1,
+“position”: [
+0,
+300
+],
+“webhookId”: “magiceditor-v2”,
+“parameters”: {
+“updates”: [
+“message”,
+“callback_query”
+],
+“additionalFields”: {}
+},
+“credentials”: {
+“telegramApi”: {
+“id”: “TELEGRAM_CRED_ID”,
+“name”: “Telegram Bot”
+}
+}
+},
+{
+“id”: “node2”,
+“name”: “Gestisci Sessione”,
+“type”: “n8n-nodes-base.code”,
+“typeVersion”: 2,
+“position”: [
+250,
+300
+],
+“parameters”: {
+“jsCode”: “\nconst update = $input.first().json;\nconst staticData = $getWorkflowStaticData(‘global’);\n\nlet chat_id, tipo, file_id, text;\n\nif (update.callback_query) {\n  chat_id = update.callback_query.message.chat.id;\n  tipo = ‘callback’;\n  text = update.callback_query.data;\n} else if (update.message) {\n  chat_id = update.message.chat.id;\n  text = update.message.text || ‘’;\n  if (update.message.video) {\n    tipo = ‘video’;\n    file_id = update.message.video.file_id;\n  } else if (update.message.document && update.message.document.mime_type && update.message.document.mime_type.startsWith(‘video’)) {\n    tipo = ‘video’;\n    file_id = update.message.document.file_id;\n  } else {\n    tipo = ‘text’;\n  }\n}\n\nif (!staticData[chat_id]) {\n  staticData[chat_id] = { clips: [], lang: ‘it’, style: ‘Hormozi 2’, step: ‘collecting’ };\n}\nconst session = staticData[chat_id];\n\n// Video ricevuto - salvalo\nif (tipo === ‘video’) {\n  session.clips.push(file_id);\n  staticData[chat_id] = session;\n  return [{json: { action: ‘ack_video’, chat_id, count: session.clips.length }}];\n}\n\n// Selezione lingua\nif (tipo === ‘callback’ && text.startsWith(‘lang_’)) {\n  session.lang = text.replace(‘lang_’, ‘’);\n  staticData[chat_id] = session;\n  return [{json: { action: ‘ask_style’, chat_id, lang: session.lang }}];\n}\n\n// Selezione stile\nif (tipo === ‘callback’ && text.startsWith(‘style_’)) {\n  session.style = text.replace(‘style_’, ‘’);\n  staticData[chat_id] = session;\n  return [{json: { action: ‘ack_style’, chat_id, style: session.style }}];\n}\n\n// OK PARTI - avvia elaborazione\nconst okTriggers = [‘ok parti’, ‘ok’, ‘parti’, ‘start’, ‘via’, ‘inizia’];\nif (tipo === ‘text’ && okTriggers.some(t => text.toLowerCase().includes(t)) && session.clips.length > 0) {\n  const clips = […session.clips];\n  session.clips = [];\n  session.step = ‘processing’;\n  staticData[chat_id] = session;\n  return [{json: {\n    action: ‘process’,\n    chat_id,\n    clips,\n    lang: session.lang,\n    style: session.style\n  }}];\n}\n\n// REVISIONE - cliente chiede modifica\nif (tipo === ‘text’ && text.length > 5 && session.step === ‘done’) {\n  return [{json: { action: ‘revision’, chat_id, revision_request: text, last_video: session.last_video }}];\n}\n\n// Primo video ricevuto - chiedi lingua\nif (tipo === ‘video’ && session.clips.length === 1) {\n  return [{json: { action: ‘ask_lang’, chat_id }}];\n}\n\nreturn [{json: { action: ‘idle’, chat_id }}];\n”
+}
+},
+{
+“id”: “node3”,
+“name”: “Router Azioni”,
+“type”: “n8n-nodes-base.switch”,
+“typeVersion”: 3,
+“position”: [
+500,
+300
+],
+“parameters”: {
+“rules”: {
+“rules”: [
+{
+“conditions”: {
+“options”: {
+“caseSensitive”: false
+},
+“conditions”: [
+{
+“leftValue”: “={{ $json.action }}”,
+“rightValue”: “ask_lang”,
+“operator”: {
+“type”: “string”,
+“operation”: “equals”
+}
+}
+],
+“combinator”: “and”
+},
+“renameOutput”: true,
+“outputKey”: “ask_lang”
+},
+{
+“conditions”: {
+“options”: {
+“caseSensitive”: false
+},
+“conditions”: [
+{
+“leftValue”: “={{ $json.action }}”,
+“rightValue”: “ask_style”,
+“operator”: {
+“type”: “string”,
+“operation”: “equals”
+}
+}
+],
+“combinator”: “and”
+},
+“renameOutput”: true,
+“outputKey”: “ask_style”
+},
+{
+“conditions”: {
+“options”: {
+“caseSensitive”: false
+},
+“conditions”: [
+{
+“leftValue”: “={{ $json.action }}”,
+“rightValue”: “process”,
+“operator”: {
+“type”: “string”,
+“operation”: “equals”
+}
+}
+],
+“combinator”: “and”
+},
+“renameOutput”: true,
+“outputKey”: “process”
+},
+{
+“conditions”: {
+“options”: {
+“caseSensitive”: false
+},
+“conditions”: [
+{
+“leftValue”: “={{ $json.action }}”,
+“rightValue”: “revision”,
+“operator”: {
+“type”: “string”,
+“operation”: “equals”
+}
+}
+],
+“combinator”: “and”
+},
+“renameOutput”: true,
+“outputKey”: “revision”
+},
+{
+“conditions”: {
+“options”: {
+“caseSensitive”: false
+},
+“conditions”: [
+{
+“leftValue”: “={{ $json.action }}”,
+“rightValue”: “ack_video”,
+“operator”: {
+“type”: “string”,
+“operation”: “equals”
+}
+}
+],
+“combinator”: “and”
+},
+“renameOutput”: true,
+“outputKey”: “ack”
+}
+]
+},
+“options”: {
+“fallbackOutput”: “extra”
+}
+}
+},
+{
+“id”: “node4”,
+“name”: “Chiedi Lingua”,
+“type”: “n8n-nodes-base.telegram”,
+“typeVersion”: 1.2,
+“position”: [
+750,
+0
+],
+“parameters”: {
+“chatId”: “={{ $json.chat_id }}”,
+“text”: “🎬 Video ricevuto! Mandami tutte le clip, poi scrivi *ok parti* quando sei pronto.\n\nPrima dimmi: in che lingua parla il video?”,
+“additionalFields”: {
+“parse_mode”: “Markdown”,
+“reply_markup”: “{"inline_keyboard":[[{"text":"🇮🇹 Italiano","callback_data":"lang_it"},{"text":"🇬🇧 English","callback_data":"lang_en"}],[{"text":"🇪🇸 Español","callback_data":"lang_es"},{"text":"🇫🇷 Français","callback_data":"lang_fr"}]]}”
+}
+},
+“credentials”: {
+“telegramApi”: {
+“id”: “TELEGRAM_CRED_ID”,
+“name”: “Telegram Bot”
+}
+}
+},
+{
+“id”: “node5”,
+“name”: “Chiedi Stile”,
+“type”: “n8n-nodes-base.telegram”,
+“typeVersion”: 1.2,
+“position”: [
+750,
+150
+],
+“parameters”: {
+“chatId”: “={{ $json.chat_id }}”,
+“text”: “=✅ Lingua: *{{ $json.lang }}*\n\nOra scegli lo stile dei sottotitoli:”,
+“additionalFields”: {
+“parse_mode”: “Markdown”,
+“reply_markup”: “{"inline_keyboard":[[{"text":"🔥 Hormozi","callback_data":"style_Hormozi 2"},{"text":"💥 MrBeast","callback_data":"style_MrBeast"}],[{"text":"🎬 Netflix","callback_data":"style_Netflix"},{"text":"✨ Minimal","callback_data":"style_Minimal"}],[{"text":"🎵 Karaoke","callback_data":"style_Karaoke"},{"text":"⚡ Bold","callback_data":"style_Bold Outlined"}]]}”
+}
+},
+“credentials”: {
+“telegramApi”: {
+“id”: “TELEGRAM_CRED_ID”,
+“name”: “Telegram Bot”
+}
+}
+},
+{
+“id”: “node6”,
+“name”: “Conferma Video”,
+“type”: “n8n-nodes-base.telegram”,
+“typeVersion”: 1.2,
+“position”: [
+750,
+300
+],
+“parameters”: {
+“chatId”: “={{ $json.chat_id }}”,
+“text”: “=📥 Clip #{{ $json.count }} ricevuta. Mandane altre o scrivi *ok parti* per iniziare.”,
+“additionalFields”: {
+“parse_mode”: “Markdown”
+}
+},
+“credentials”: {
+“telegramApi”: {
+“id”: “TELEGRAM_CRED_ID”,
+“name”: “Telegram Bot”
+}
+}
+},
+{
+“id”: “node7”,
+“name”: “Avvio Elaborazione”,
+“type”: “n8n-nodes-base.telegram”,
+“typeVersion”: 1.2,
+“position”: [
+750,
+450
+],
+“parameters”: {
+“chatId”: “={{ $json.chat_id }}”,
+“text”: “=⚙️ *Perfetto! Sto elaborando {{ $json.clips.length }} clip…*\n\n✂️ Unisco e taglio il backstage\n📝 Aggiungo sottotitoli *{{ $json.style }}*\n🎵 Aggiungo musica e B-roll\n\n⏱️ Pronto in circa 5-10 minuti!”,
+“additionalFields”: {
+“parse_mode”: “Markdown”
+}
+},
+“credentials”: {
+“telegramApi”: {
+“id”: “TELEGRAM_CRED_ID”,
+“name”: “Telegram Bot”
+}
+}
+},
+{
+“id”: “node8”,
+“name”: “Scarica Clip da Telegram”,
+“type”: “n8n-nodes-base.code”,
+“typeVersion”: 2,
+“position”: [
+1000,
+450
+],
+“parameters”: {
+“jsCode”: “\nconst data = $(‘Router Azioni’).item.json;\nconst clips = data.clips;\nconst chat_id = data.chat_id;\nconst lang = data.lang;\nconst style = data.style;\nconst BOT_TOKEN = ‘INSERISCI_BOT_TOKEN’;\n\n// Build Google Drive public URLs from Telegram file IDs\n// First we need to get file paths from Telegram\nconst fileUrls = [];\nfor (const file_id of clips) {\n  const resp = await $helpers.httpRequest({\n    method: ‘GET’,\n    url: `https://api.telegram.org/bot${BOT_TOKEN}/getFile?file_id=${file_id}`\n  });\n  const filePath = resp.result.file_path;\n  fileUrls.push(`https://api.telegram.org/file/bot${BOT_TOKEN}/${filePath}`);\n}\n\nreturn [{json: { chat_id, fileUrls, lang, style, clips_count: clips.length }}];\n”
+}
+},
+{
+“id”: “node9”,
+“name”: “FAL FFmpeg Unisci Clip”,
+“type”: “n8n-nodes-base.httpRequest”,
+“typeVersion”: 4.2,
+“position”: [
+1250,
+450
+],
+“parameters”: {
+“method”: “POST”,
+“url”: “https://queue.fal.run/fal-ai/ffmpeg”,
+“sendHeaders”: true,
+“headerParameters”: {
+“parameters”: [
+{
+“name”: “Authorization”,
+“value”: “Key INSERISCI_FAL_AI_KEY”
+},
+{
+“name”: “Content-Type”,
+“value”: “application/json”
+}
+]
+},
+“sendBody”: true,
+“specifyBody”: “json”,
+“jsonBody”: “={\n  "video_urls": {{ JSON.stringify($json.fileUrls) }},\n  "commands": [{\n    "args": [\n      {{ $json.fileUrls.map((u, i) => `\"-i\", \"${u}\"`).join(’, ‘) }},\n      "-filter_complex", "{{ $json.fileUrls.map((u, i) => `[${i}:v][${i}:a]`).join(’’) }}concat=n={{ $json.fileUrls.length }}:v=1:a=1[outv][outa]",\n      "-map", "[outv]",\n      "-map", "[outa]",\n      "-c:v", "libx264",\n      "-c:a", "aac",\n      "-y", "merged.mp4"\n    ]\n  }]\n}”,
+“options”: {}
+}
+},
+{
+“id”: “node10”,
+“name”: “Attendi FAL”,
+“type”: “n8n-nodes-base.wait”,
+“typeVersion”: 1,
+“position”: [
+1500,
+450
+],
+“webhookId”: “wait-fal-merge”,
+“parameters”: {
+“unit”: “seconds”,
+“amount”: 60
+}
+},
+{
+“id”: “node11”,
+“name”: “Controlla Stato FAL”,
+“type”: “n8n-nodes-base.httpRequest”,
+“typeVersion”: 4.2,
+“position”: [
+1750,
+450
+],
+“parameters”: {
+“method”: “GET”,
+“url”: “=https://queue.fal.run/fal-ai/ffmpeg/requests/{{ $(‘FAL FFmpeg Unisci Clip’).item.json.request_id }}”,
+“sendHeaders”: true,
+“headerParameters”: {
+“parameters”: [
+{
+“name”: “Authorization”,
+“value”: “Key INSERISCI_FAL_AI_KEY”
+}
+]
+},
+“options”: {}
+}
+},
+{
+“id”: “node12”,
+“name”: “Submagic Edita Video”,
+“type”: “n8n-nodes-base.httpRequest”,
+“typeVersion”: 4.2,
+“position”: [
+2000,
+450
+],
+“parameters”: {
+“method”: “POST”,
+“url”: “https://api.submagic.co/v1/projects”,
+“sendHeaders”: true,
+“headerParameters”: {
+“parameters”: [
+{
+“name”: “x-api-key”,
+“value”: “INSERISCI_SUBMAGIC_KEY”
+},
+{
+“name”: “Content-Type”,
+“value”: “application/json”
+}
+]
+},
+“sendBody”: true,
+“specifyBody”: “json”,
+“jsonBody”: “={\n  "title": "MagicEditor_{{ Date.now() }}",\n  "language": "{{ $(‘Scarica Clip da Telegram’).item.json.lang }}",\n  "videoUrl": "{{ $json.output?.video?.url || $json.video?.url || $json.url }}",\n  "templateName": "{{ $(‘Scarica Clip da Telegram’).item.json.style }}",\n  "magicZooms": true,\n  "magicBrolls": true,\n  "webhookUrl": "INSERISCI_N8N_WEBHOOK_URL"\n}”,
+“options”: {}
+}
+},
+{
+“id”: “node13”,
+“name”: “Attendi Submagic”,
+“type”: “n8n-nodes-base.wait”,
+“typeVersion”: 1,
+“position”: [
+2250,
+450
+],
+“webhookId”: “wait-submagic-done”,
+“parameters”: {
+“unit”: “seconds”,
+“amount”: 300
+}
+},
+{
+“id”: “node14”,
+“name”: “Manda Video Finale”,
+“type”: “n8n-nodes-base.code”,
+“typeVersion”: 2,
+“position”: [
+2500,
+450
+],
+“parameters”: {
+“jsCode”: “\nconst data = $input.first().json;\nconst staticData = $getWorkflowStaticData(‘global’);\n\n// Get chat_id from session\nconst chat_id = $(‘Scarica Clip da Telegram’).item.json.chat_id;\nconst videoUrl = data.exportedVideoUrl || data.videoUrl || data.url;\n\n// Save last video for revisions\nif (staticData[chat_id]) {\n  staticData[chat_id].last_video = videoUrl;\n  staticData[chat_id].step = ‘done’;\n}\n\nreturn [{json: { chat_id, videoUrl }}];\n”
+}
+},
+{
+“id”: “node15”,
+“name”: “Invia Video Telegram”,
+“type”: “n8n-nodes-base.telegram”,
+“typeVersion”: 1.2,
+“position”: [
+2750,
+450
+],
+“parameters”: {
+“chatId”: “={{ $json.chat_id }}”,
+“operation”: “sendVideo”,
+“url”: “={{ $json.videoUrl }}”,
+“additionalFields”: {
+“caption”: “✅ *Il tuo video è pronto!*\n\n💬 Vuoi modifiche? Scrivimi ad esempio:\n_‘Al minuto 1:30 togli quella parte’*\n*‘Cambia la musica con qualcosa di più energico’_”,
+“parse_mode”: “Markdown”
+}
+},
+“credentials”: {
+“telegramApi”: {
+“id”: “TELEGRAM_CRED_ID”,
+“name”: “Telegram Bot”
+}
+}
+},
+{
+“id”: “node16”,
+“name”: “Gemini Revisione”,
+“type”: “n8n-nodes-base.httpRequest”,
+“typeVersion”: 4.2,
+“position”: [
+750,
+600
+],
+“parameters”: {
+“method”: “POST”,
+“url”: “https://generativelanguage.googleapis.com/v1beta/models/gemini-1.5-pro:generateContent”,
+“sendHeaders”: true,
+“headerParameters”: {
+“parameters”: [
+{
+“name”: “x-goog-api-key”,
+“value”: “INSERISCI_GEMINI_KEY”
+},
+{
+“name”: “Content-Type”,
+“value”: “application/json”
+}
+]
+},
+“sendBody”: true,
+“specifyBody”: “json”,
+“jsonBody”: “={\n  "contents": [{"parts": [{"text": "Sei l’assistente del bot MagicEditor. Il cliente ha ricevuto il video editato e chiede questa modifica: \"{{ $json.revision_request }}\"\n\nIl video è disponibile qui: {{ $json.last_video }}\n\nRispondi in italiano in modo friendly confermando che stai elaborando la modifica richiesta. Sii specifico sulla modifica. Max 2 frasi."}]}],\n  "generationConfig": {"temperature": 0.7, "maxOutputTokens": 200}\n}”
+}
+},
+{
+“id”: “node17”,
+“name”: “Risposta Revisione”,
+“type”: “n8n-nodes-base.telegram”,
+“typeVersion”: 1.2,
+“position”: [
+1000,
+600
+],
+“parameters”: {
+“chatId”: “={{ $(‘Router Azioni’).item.json.chat_id }}”,
+“text”: “={{ $json.candidates[0].content.parts[0].text }}”,
+“additionalFields”: {}
+},
+“credentials”: {
+“telegramApi”: {
+“id”: “TELEGRAM_CRED_ID”,
+“name”: “Telegram Bot”
+}
+}
+}
+],
+“connections”: {
+“Telegram Trigger”: {
+“main”: [
+[
+{
+“node”: “Gestisci Sessione”,
+“type”: “main”,
+“index”: 0
+}
+]
+]
+},
+“Gestisci Sessione”: {
+“main”: [
+[
+{
+“node”: “Router Azioni”,
+“type”: “main”,
+“index”: 0
+}
+]
+]
+},
+“Router Azioni”: {
+“main”: [
+[
+{
+“node”: “Chiedi Lingua”,
+“type”: “main”,
+“index”: 0
+}
+],
+[
+{
+“node”: “Chiedi Stile”,
+“type”: “main”,
+“index”: 0
+}
+],
+[
+{
+“node”: “Avvio Elaborazione”,
+“type”: “main”,
+“index”: 0
+}
+],
+[
+{
+“node”: “Gemini Revisione”,
+“type”: “main”,
+“index”: 0
+}
+],
+[
+{
+“node”: “Conferma Video”,
+“type”: “main”,
+“index”: 0
+}
+]
+]
+},
+“Avvio Elaborazione”: {
+“main”: [
+[
+{
+“node”: “Scarica Clip da Telegram”,
+“type”: “main”,
+“index”: 0
+}
+]
+]
+},
+“Scarica Clip da Telegram”: {
+“main”: [
+[
+{
+“node”: “FAL FFmpeg Unisci Clip”,
+“type”: “main”,
+“index”: 0
+}
+]
+]
+},
+“FAL FFmpeg Unisci Clip”: {
+“main”: [
+[
+{
+“node”: “Attendi FAL”,
+“type”: “main”,
+“index”: 0
+}
+]
+]
+},
+“Attendi FAL”: {
+“main”: [
+[
+{
+“node”: “Controlla Stato FAL”,
+“type”: “main”,
+“index”: 0
+}
+]
+]
+},
+“Controlla Stato FAL”: {
+“main”: [
+[
+{
+“node”: “Submagic Edita Video”,
+“type”: “main”,
+“index”: 0
+}
+]
+]
+},
+“Submagic Edita Video”: {
+“main”: [
+[
+{
+“node”: “Attendi Submagic”,
+“type”: “main”,
+“index”: 0
+}
+]
+]
+},
+“Attendi Submagic”: {
+“main”: [
+[
+{
+“node”: “Manda Video Finale”,
+“type”: “main”,
+“index”: 0
+}
+]
+]
+},
+“Manda Video Finale”: {
+“main”: [
+[
+{
+“node”: “Invia Video Telegram”,
+“type”: “main”,
+“index”: 0
+}
+]
+]
+},
+“Gemini Revisione”: {
+“main”: [
+[
+{
+“node”: “Risposta Revisione”,
+“type”: “main”,
+“index”: 0
+}
+]
+]
+}
+},
+“active”: false,
+“settings”: {
+“executionOrder”: “v1”
+},
+“tags”: []
+}
